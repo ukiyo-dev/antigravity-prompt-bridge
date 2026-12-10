@@ -74,25 +74,36 @@ var smartTriggerMarkers = []string{
 	"aider",
 }
 
-// Config controls how Antigravity system instructions are bridged.
+// Config controls how Antigravity system instructions are bridged and optional
+// per-credential inbound User-Agent whitelist enforcement.
 type Config struct {
-	Mode            string `yaml:"mode" json:"mode"`
-	AckLanguage     string `yaml:"ack_language" json:"ack_language"`
-	CustomAckText   string `yaml:"custom_ack_text" json:"custom_ack_text"`
-	SmartMinBytes   int    `yaml:"smart_min_bytes" json:"smart_min_bytes"`
-	PrefixWhenEmpty bool   `yaml:"prefix_when_empty" json:"prefix_when_empty"`
-	SplitToolGroups bool   `yaml:"split_tool_groups" json:"split_tool_groups"`
+	Mode                string         `yaml:"mode" json:"mode"`
+	AckLanguage         string         `yaml:"ack_language" json:"ack_language"`
+	CustomAckText       string         `yaml:"custom_ack_text" json:"custom_ack_text"`
+	SmartMinBytes       int            `yaml:"smart_min_bytes" json:"smart_min_bytes"`
+	PrefixWhenEmpty     bool           `yaml:"prefix_when_empty" json:"prefix_when_empty"`
+	SplitToolGroups     bool           `yaml:"split_tool_groups" json:"split_tool_groups"`
+	UAWhitelistEnabled  bool           `yaml:"ua_whitelist_enabled" json:"ua_whitelist_enabled"`
+	UAWhitelistTargets  StringList     `yaml:"ua_whitelist_targets" json:"ua_whitelist_targets"`
+	UAWhitelistPatterns StringList     `yaml:"ua_whitelist_patterns" json:"ua_whitelist_patterns"`
+	UAOnMismatch        string         `yaml:"ua_on_mismatch" json:"ua_on_mismatch"`
+	UARules             []UARuleConfig `yaml:"ua_rules" json:"ua_rules"`
+
+	compiledUARules []compiledUARule
 }
 
 // DefaultConfig returns the recommended out-of-the-box configuration.
 func DefaultConfig() Config {
-	return Config{
+	cfg := Config{
 		Mode:            ModeAlways,
 		AckLanguage:     AckLangAuto,
 		SmartMinBytes:   defaultSmartMinBytes,
 		PrefixWhenEmpty: false,
 		SplitToolGroups: false,
+		UAOnMismatch:    UAOnMismatchReject,
 	}
+	_ = compileUAWhitelistConfig(&cfg)
+	return cfg
 }
 
 // DecodeConfig parses and validates plugin YAML configuration.
@@ -124,6 +135,9 @@ func DecodeConfig(rawYAML []byte) (Config, error) {
 
 	if cfg.SmartMinBytes <= 0 {
 		cfg.SmartMinBytes = defaultSmartMinBytes
+	}
+	if err := compileUAWhitelistConfig(&cfg); err != nil {
+		return Config{}, fmt.Errorf("decode %s config: %w", PluginName, err)
 	}
 	return cfg, nil
 }

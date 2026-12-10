@@ -45,7 +45,10 @@ type registration struct {
 }
 
 type registrationCapability struct {
-	RequestNormalizer bool `json:"request_normalizer"`
+	RequestNormalizer                bool `json:"request_normalizer"`
+	RequestInterceptor               bool `json:"request_interceptor"`
+	RequestInterceptorOmitBodyBefore bool `json:"request_interceptor_omit_body_before,omitempty"`
+	RequestInterceptorOmitBodyAfter  bool `json:"request_interceptor_omit_body_after,omitempty"`
 }
 
 func main() {}
@@ -111,6 +114,10 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 		return okEnvelope(pluginRegistration())
 	case pluginabi.MethodRequestNormalize:
 		return handleNormalizeRequest(request)
+	case pluginabi.MethodRequestInterceptBefore:
+		return okEnvelope(pluginapi.RequestInterceptResponse{})
+	case pluginabi.MethodRequestInterceptAfter:
+		return handleInterceptAfterRequest(request)
 	default:
 		return errorEnvelope("unknown_method", "unknown method: "+method), nil
 	}
@@ -145,6 +152,15 @@ func handleNormalizeRequest(raw []byte) ([]byte, error) {
 	}
 	updated, _ := NormalizeTransform(req, currentConfig())
 	return okEnvelope(pluginapi.PayloadResponse{Body: updated})
+}
+
+func handleInterceptAfterRequest(raw []byte) ([]byte, error) {
+	var req pluginapi.RequestInterceptRequest
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, err
+	}
+	resp := InterceptAfterAuth(req, currentConfig())
+	return okEnvelope(resp)
 }
 
 func pluginRegistration() registration {
@@ -194,10 +210,38 @@ func pluginRegistration() registration {
 					Default:     false,
 					Description: "开启后，将包含多个函数声明的工具组拆成多个工具组，每组仅保留一个函数声明，采用 CLI 1.5.11 及以上版本的布局。",
 				},
+				{
+					Name:        "ua_whitelist_enabled",
+					Type:        pluginapi.ConfigFieldTypeBoolean,
+					Default:     false,
+					Description: "开启后，对匹配目标的凭证校验入站 User-Agent 白名单，未命中时拒绝请求并返回 403。",
+				},
+				{
+					Name:        "ua_whitelist_targets",
+					Type:        pluginapi.ConfigFieldTypeString,
+					Default:     "",
+					Description: "受 UA 白名单保护的凭证匹配规则，逗号或换行分隔，支持通配符星号、oauth:渠道名、provider:渠道名或 auth_index；留空表示匹配全部已选凭证。",
+				},
+				{
+					Name:        "ua_whitelist_patterns",
+					Type:        pluginapi.ConfigFieldTypeString,
+					Default:     "",
+					Description: "允许通过的客户端 User-Agent 白名单，逗号或换行分隔，支持星号与问号通配符以及 re: 前缀正则；留空时命中目标凭证将全部拒绝。",
+				},
+				{
+					Name:        "ua_on_mismatch",
+					Type:        pluginapi.ConfigFieldTypeEnum,
+					Default:     UAOnMismatchReject,
+					EnumValues:  []string{UAOnMismatchReject, UAOnMismatchFallback},
+					Description: "UA 未命中白名单时的策略：reject 立即拦截并返回 403；fallback 跳过受限凭证继续尝试其他凭证，无可用凭证时仍返回 403。",
+				},
 			},
 		},
 		Capabilities: registrationCapability{
-			RequestNormalizer: true,
+			RequestNormalizer:                true,
+			RequestInterceptor:               true,
+			RequestInterceptorOmitBodyBefore: true,
+			RequestInterceptorOmitBodyAfter:  true,
 		},
 	}
 }

@@ -69,14 +69,20 @@ class NativeABITest(unittest.TestCase):
         rc, envelope = self.call(api, register, None, 0)
         self.assertEqual(rc, 0)
         self.assertTrue(envelope["ok"])
-        self.assertTrue(envelope["result"]["capabilities"]["request_normalizer"])
+        caps = envelope["result"]["capabilities"]
+        self.assertTrue(caps["request_normalizer"])
+        self.assertTrue(caps["request_interceptor"])
+        self.assertTrue(caps["request_interceptor_omit_body_before"])
+        self.assertTrue(caps["request_interceptor_omit_body_after"])
         metadata = envelope["result"]["metadata"]
         self.assertEqual(metadata["Name"], "Antigravity Prompt Bridge")
         fields = metadata["ConfigFields"]
         self.assertCountEqual(
             [field["Name"] for field in fields],
             ["mode", "ack_language", "custom_ack_text", "smart_min_bytes",
-             "prefix_when_empty", "split_tool_groups"],
+             "prefix_when_empty", "split_tool_groups",
+             "ua_whitelist_enabled", "ua_whitelist_targets",
+             "ua_whitelist_patterns", "ua_on_mismatch"],
         )
         for field in fields:
             with self.subTest(field=field["Name"]):
@@ -87,6 +93,44 @@ class NativeABITest(unittest.TestCase):
         self.assertTrue(metadata["Author"] and metadata["GitHubRepository"])
         if expected_version is not None:
             self.assertEqual(metadata["Version"], expected_version)
+
+        # Verify request.intercept_after enforces 403 when configured via plugin.reconfigure.
+        cfg_yaml = (
+            "ua_whitelist_enabled: true\n"
+            "ua_whitelist_targets: antigravity-locked-*.json\n"
+            "ua_whitelist_patterns: opencode/*\n"
+            "ua_on_mismatch: reject\n"
+        ).encode("utf-8")
+        import base64
+        reconfig_payload = json.dumps({"config_yaml": base64.b64encode(cfg_yaml).decode("ascii")}).encode("utf-8")
+        reconfig_buf = c.create_string_buffer(reconfig_payload, len(reconfig_payload))
+        rc, envelope = self.call(api, b"plugin.reconfigure", reconfig_buf, len(reconfig_payload))
+        self.assertEqual(rc, 0)
+        self.assertTrue(envelope["ok"])
+
+        blocked_req = json.dumps({
+            "ToFormat": "antigravity",
+            "Headers": {"User-Agent": ["curl/8.7.1"]},
+            "Metadata": {"selected_auth_id": "antigravity-locked-1.json"},
+        }).encode("utf-8")
+        blocked_buf = c.create_string_buffer(blocked_req, len(blocked_req))
+        rc, envelope = self.call(api, b"request.intercept_after", blocked_buf, len(blocked_req))
+        self.assertEqual(rc, 0)
+        self.assertTrue(envelope["ok"])
+        self.assertTrue(envelope["result"]["Terminate"])
+        self.assertEqual(envelope["result"]["StatusCode"], 403)
+        self.assertEqual(envelope["result"]["TerminateScope"], "request")
+
+        allowed_req = json.dumps({
+            "ToFormat": "antigravity",
+            "Headers": {"User-Agent": ["opencode/1.2.3"]},
+            "Metadata": {"selected_auth_id": "antigravity-locked-1.json"},
+        }).encode("utf-8")
+        allowed_buf = c.create_string_buffer(allowed_req, len(allowed_req))
+        rc, envelope = self.call(api, b"request.intercept_after", allowed_buf, len(allowed_req))
+        self.assertEqual(rc, 0)
+        self.assertTrue(envelope["ok"])
+        self.assertFalse(envelope["result"].get("Terminate", False))
 
     def call(self, api, method, request, size):
         response = Buffer()

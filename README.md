@@ -48,6 +48,10 @@ plugins:
       smart_min_bytes: 1200
       prefix_when_empty: false
       split_tool_groups: false
+      ua_whitelist_enabled: false
+      ua_whitelist_targets: ""
+      ua_whitelist_patterns: ""
+      ua_on_mismatch: "reject"
 ```
 
 其中 `plugins.enabled` 和 `dir` 是 CPA 本身的插件总开关与目录设置；下面的 `enabled` 控制当前插件是否启用，`priority` 是 CPA 的执行优先级（示例里的 `10` 只是参考值，按你的插件链顺序调整即可）。
@@ -62,6 +66,33 @@ plugins:
 | `smart_min_bytes` | `1200` | 仅在 `mode: "smart"` 下生效，按合并后可移位提示词的 **UTF-8 字节数**计算（不是字符数或 token 数）。填 `0` 或负数会自动回退为 `1200`。 |
 | `prefix_when_empty` | `false` | 开启后，如果请求有对话内容但没有可移位的系统提示词，也会单独给 `systemInstruction` 补上 `<identity>` 前缀（不插入合成对话轮次，已有 Claude 穿插思考提示会保留）。它不会把 `smart` 模式判定无需处理的非空提示词强行挪走。 |
 | `split_tool_groups` | `false` | 将 `request.tools` 中包含多个函数声明的工具组拆成多个单声明组，对齐新版官方 CLI 的请求结构。该选项独立于提示词移位，只要请求在插件处理范围内就会生效。 |
+| `ua_whitelist_enabled` | `false` | 开启后，在 CPA 选号完成后（`request.intercept_after`，省略请求体传输，不干扰 `key-router` 等调度插件）校验客户端入站 `User-Agent` 白名单。 |
+| `ua_whitelist_targets` | `""` | 受 UA 白名单保护的凭证范围，支持逗号或换行分隔的字符串，或在 `config.yaml` 中写成字符串数组。支持：`antigravity-*.json`（按凭证 ID/文件名通配）、`oauth:antigravity` / `oauth:*`（仅匹配 `.json` OAuth 文件凭证）、`provider:codex`（按渠道格式匹配）、`auth_index` 或 `index:<hash>`；留空表示匹配全部已选凭证。 |
+| `ua_whitelist_patterns` | `""` | 允许通过的客户端 `User-Agent` 白名单，支持逗号或换行分隔或 YAML 数组。默认按大小写不敏感通配符匹配（`*` 匹配任意字符、`?` 匹配单字符），`re:` 前缀支持 Go 正则表达式。开启后留空、缺少 `User-Agent` 头或多头中任一值未命中均按未命中处理（fail-closed）。 |
+| `ua_on_mismatch` | `"reject"` | UA 未命中白名单时的处理策略：`reject` 立即中止并返回 HTTP `403`（不请求上游、不触发凭证冷却）；`fallback` 跳过当前受限凭证继续尝试其他可用凭证，若无其他可用凭证仍返回 `403`。 |
+
+如果需要给**多批 OAuth 凭证**分别设置不同的 UA 白名单，可在 `config.yaml` 里使用 `ua_rules`（按顺序命中第一条匹配规则）：
+
+```yaml
+plugins:
+  configs:
+    antigravity-prompt-bridge:
+      enabled: true
+      ua_whitelist_enabled: true
+      ua_rules:
+        - targets:
+            - "antigravity-vip-1@gmail.com.json"
+            - "antigravity-vip-2@gmail.com.json"
+          allow:
+            - "opencode/*"
+            - "antigravity/*"
+          on_mismatch: "reject"
+        - targets:
+            - "oauth:codex"
+          allow:
+            - "codex_cli_rs/*"
+          on_mismatch: "fallback"
+```
 
 ## 本地构建
 
