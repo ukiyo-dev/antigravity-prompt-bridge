@@ -164,6 +164,15 @@ func TestSkipsWebSearchImageGenAndSmartCleanPrompts(t *testing.T) {
 	}, smartCfg); !changed {
 		t.Fatal("smart mode must relocate flagged third-party coding agent prompts")
 	}
+
+	deepseekShort := []byte(`{"model":"gemini-4-hydrogen-medium","request":{"systemInstruction":{"role":"user","parts":[{"text":"deepseek harness (local) Help with the task."}]},"contents":[{"role":"user","parts":[{"text":"Hello"}]}]}}`)
+	if _, changed := NormalizeTransform(pluginapi.RequestTransformRequest{
+		ToFormat: "antigravity",
+		Model:    "gemini-4-hydrogen-medium",
+		Body:     deepseekShort,
+	}, smartCfg); !changed {
+		t.Fatal("smart mode must relocate prompts containing the deepseek harness marker")
+	}
 }
 
 func TestSplitToolGroupsOption(t *testing.T) {

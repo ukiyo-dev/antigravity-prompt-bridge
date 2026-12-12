@@ -72,10 +72,12 @@ var smartTriggerMarkers = []string{
 	"cursor",
 	"devin",
 	"aider",
+	"deepseek harness",
 }
 
-// Config controls how Antigravity system instructions are bridged and optional
-// per-credential inbound User-Agent whitelist enforcement.
+// Config controls how Antigravity system instructions are bridged, optional
+// per-credential inbound User-Agent whitelist enforcement, and optional
+// outbound User-Agent substitution.
 type Config struct {
 	Mode                string         `yaml:"mode" json:"mode"`
 	AckLanguage         string         `yaml:"ack_language" json:"ack_language"`
@@ -88,6 +90,11 @@ type Config struct {
 	UAWhitelistPatterns StringList     `yaml:"ua_whitelist_patterns" json:"ua_whitelist_patterns"`
 	UAOnMismatch        string         `yaml:"ua_on_mismatch" json:"ua_on_mismatch"`
 	UARules             []UARuleConfig `yaml:"ua_rules" json:"ua_rules"`
+	// UASubstitute* configure optional outbound User-Agent substitution in
+	// request.intercept_after. Substitution only applies to antigravity
+	// targets and never runs when the whitelist terminates the request.
+	UASubstituteEnabled bool   `yaml:"ua_substitute_enabled" json:"ua_substitute_enabled"`
+	UASubstituteValue   string `yaml:"ua_substitute_value" json:"ua_substitute_value"`
 
 	compiledUARules []compiledUARule
 }
@@ -95,12 +102,13 @@ type Config struct {
 // DefaultConfig returns the recommended out-of-the-box configuration.
 func DefaultConfig() Config {
 	cfg := Config{
-		Mode:            ModeAlways,
-		AckLanguage:     AckLangAuto,
-		SmartMinBytes:   defaultSmartMinBytes,
-		PrefixWhenEmpty: false,
-		SplitToolGroups: false,
-		UAOnMismatch:    UAOnMismatchReject,
+		Mode:              ModeAlways,
+		AckLanguage:       AckLangAuto,
+		SmartMinBytes:     defaultSmartMinBytes,
+		PrefixWhenEmpty:   false,
+		SplitToolGroups:   false,
+		UAOnMismatch:      UAOnMismatchReject,
+		UASubstituteValue: DefaultUASubstituteValue,
 	}
 	_ = compileUAWhitelistConfig(&cfg)
 	return cfg
@@ -135,6 +143,9 @@ func DecodeConfig(rawYAML []byte) (Config, error) {
 
 	if cfg.SmartMinBytes <= 0 {
 		cfg.SmartMinBytes = defaultSmartMinBytes
+	}
+	if err := normalizeUASubstitutionConfig(&cfg); err != nil {
+		return Config{}, fmt.Errorf("decode %s config: %w", PluginName, err)
 	}
 	if err := compileUAWhitelistConfig(&cfg); err != nil {
 		return Config{}, fmt.Errorf("decode %s config: %w", PluginName, err)

@@ -235,6 +235,18 @@ func pluginRegistration() registration {
 					EnumValues:  []string{UAOnMismatchReject, UAOnMismatchFallback},
 					Description: "UA 未命中白名单时的策略：reject 立即拦截并返回 403；fallback 跳过受限凭证继续尝试其他凭证，无可用凭证时仍返回 403。",
 				},
+				{
+					Name:        "ua_substitute_enabled",
+					Type:        pluginapi.ConfigFieldTypeBoolean,
+					Default:     false,
+					Description: "开启后，在校验通过后将发往 Antigravity 上游的 User-Agent 替换为 ua_substitute_value（仅对 antigravity 目标生效）。注意：当前 CPA 构建的 Antigravity 执行器会以 resolveUserAgent(auth) 覆盖该头，最终值取决于凭证的 user_agent 属性或 header:User-Agent 自定义头。",
+				},
+				{
+					Name:        "ua_substitute_value",
+					Type:        pluginapi.ConfigFieldTypeString,
+					Default:     DefaultUASubstituteValue,
+					Description: "出站 User-Agent 替换值。留空时使用内置默认：antigravity/cli/1.5.30 (os_type=windows; arch=amd64; aidev_client)。禁止包含 CR/LF/NUL，最长 512 字节。",
+				},
 			},
 		},
 		Capabilities: registrationCapability{

@@ -52,6 +52,8 @@ plugins:
       ua_whitelist_targets: ""
       ua_whitelist_patterns: ""
       ua_on_mismatch: "reject"
+      ua_substitute_enabled: false
+      ua_substitute_value: ""
 ```
 
 其中 `plugins.enabled` 和 `dir` 是 CPA 本身的插件总开关与目录设置；下面的 `enabled` 控制当前插件是否启用，`priority` 是 CPA 的执行优先级（示例里的 `10` 只是参考值，按你的插件链顺序调整即可）。
@@ -60,7 +62,7 @@ plugins:
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
-| `mode` | `"always"` | 移位策略。`always` 会处理所有符合条件且非空的系统提示词；`smart` 只在提示词达到字节阈值，**或**命中常见编程 Agent 特征词（如 `claude code`、`opencode`、`you are codex`、`you are omp` 等，不区分大小写）时才移位，普通短提示词保持原样。 |
+| `mode` | `"always"` | 移位策略。`always` 会处理所有符合条件且非空的系统提示词；`smart` 只在提示词达到字节阈值，**或**命中常见编程 Agent 特征词（如 `claude code`、`deepseek harness`、`opencode`、`you are codex`、`you are omp` 等，不区分大小写）时才移位，普通短提示词保持原样。 |
 | `ack_language` | `"auto"` | 合成 `model` 轮确认语的语言。`en` 固定英文，`zh` 固定中文，`auto` 根据**被挪走的系统提示词**里的汉字占比自动判断。这只影响那句占位的确认语，不影响模型正常回复的语言。 |
 | `custom_ack_text` | `""` | 自定义确认语文案。去掉首尾空白后非空时会覆盖 `ack_language`；留空则使用内置文案。仅在实际插入合成轮次时生效。 |
 | `smart_min_bytes` | `1200` | 仅在 `mode: "smart"` 下生效，按合并后可移位提示词的 **UTF-8 字节数**计算（不是字符数或 token 数）。填 `0` 或负数会自动回退为 `1200`。 |
@@ -70,6 +72,9 @@ plugins:
 | `ua_whitelist_targets` | `""` | 受 UA 白名单保护的凭证范围，支持逗号或换行分隔的字符串，或在 `config.yaml` 中写成字符串数组。支持：`antigravity-*.json`（按凭证 ID/文件名通配）、`oauth:antigravity` / `oauth:*`（仅匹配 `.json` OAuth 文件凭证）、`provider:codex`（按渠道格式匹配）、`auth_index` 或 `index:<hash>`；留空表示匹配全部已选凭证。 |
 | `ua_whitelist_patterns` | `""` | 允许通过的客户端 `User-Agent` 白名单，支持逗号或换行分隔或 YAML 数组。默认按大小写不敏感通配符匹配（`*` 匹配任意字符、`?` 匹配单字符），`re:` 前缀支持 Go 正则表达式。开启后留空、缺少 `User-Agent` 头或多头中任一值未命中均按未命中处理（fail-closed）。 |
 | `ua_on_mismatch` | `"reject"` | UA 未命中白名单时的处理策略：`reject` 立即中止并返回 HTTP `403`（不请求上游、不触发凭证冷却）；`fallback` 跳过当前受限凭证继续尝试其他可用凭证，若无其他可用凭证仍返回 `403`。 |
+| `ua_substitute_enabled` | `false` | 开启后，在选号完成（`request.intercept_after`）且白名单校验通过（或未命中保护目标）后，将请求头中的 `User-Agent` 替换为 `ua_substitute_value`。仅对发往 Antigravity 的目标（`ToFormat=antigravity`）生效；白名单拒绝（403）时不会替换。 |
+| `ua_substitute_value` | `""`（内置默认） | 出站 `User-Agent` 替换值。留空时使用内置默认：`antigravity/cli/1.5.30 (os_type=windows; arch=amd64; aidev_client)`。含 CR/LF/NUL 或超过 512 字节时配置加载失败。 |
+> **重要限制（CPA 侧行为）**：`intercept_after` 返回的 `Headers` 会被 CPA 合并到内部的 `opts.Headers`，但在当前 CPA 构建中，Antigravity 执行器在组装发往上游的 `http.Request` 时并不会读取 `opts.Headers`，而是统一用 `resolveUserAgent(auth)` 设置 `User-Agent`（来源：凭证的 `user_agent` 属性/元数据，否则使用内置 Antigravity UA），随后才应用凭证的 `header:*` 自定义头。因此仅靠此插件返回 `Headers["User-Agent"]` 在当前 CPA 版本下**不会改变真正发往上游的 UA**。要让上游看到本插件替换后的 UA，请同时在目标凭证上设置 `header:User-Agent`（或 `user_agent` 属性）为期望值，或等待 CPA 在执行器中支持合并 `opts.Headers`。本插件的替换值仍会出现在拦截器链路的 `opts.Headers` 与请求日志中，可用于排查与记录。
 
 如果需要给**多批 OAuth 凭证**分别设置不同的 UA 白名单，可在 `config.yaml` 里使用 `ua_rules`（按顺序命中第一条匹配规则）：
 

@@ -18,6 +18,11 @@ const (
 
 	uaRejectCode    = "user_agent_not_allowed"
 	uaRejectMessage = "User-Agent is not allowed for this credential"
+
+	// DefaultUASubstituteValue is the outbound User-Agent used when
+	// ua_substitute_value is left empty/unset. It matches the official
+	// Antigravity CLI fingerprint of the 1.5.30 client on Windows amd64.
+	DefaultUASubstituteValue = "antigravity/cli/1.5.30 (os_type=windows; arch=amd64; aidev_client)"
 )
 
 // StringList accepts either a YAML string sequence or a comma/newline-delimited scalar string,
@@ -154,6 +159,44 @@ func mustMarshalUAForbiddenBody() []byte {
 		return []byte(`{"error":{"type":"permission_error","code":"user_agent_not_allowed","message":"User-Agent is not allowed for this credential"}}`)
 	}
 	return raw
+}
+
+// normalizeUASubstitutionConfig trims the substitution value, restoring the
+// built-in default when it is blank, and rejects values that could break the
+// HTTP header wire format (CR/LF/NUL) or grow unboundedly.
+func normalizeUASubstitutionConfig(cfg *Config) error {
+	if cfg == nil {
+		return nil
+	}
+	value := strings.TrimSpace(cfg.UASubstituteValue)
+	if value == "" {
+		value = DefaultUASubstituteValue
+	}
+	if len(value) > maxUASubstituteValueBytes {
+		return fmt.Errorf("ua_substitute_value is too long: %d bytes (max %d)", len(value), maxUASubstituteValueBytes)
+	}
+	if strings.ContainsAny(value, "\r\n\x00") {
+		return fmt.Errorf("ua_substitute_value must not contain CR, LF or NUL characters")
+	}
+	cfg.UASubstituteValue = value
+	return nil
+}
+
+const maxUASubstituteValueBytes = 512
+
+// effectiveUASubstituteValue returns the User-Agent this plugin sends in
+// RequestInterceptResponse.Headers when substitution is enabled: the
+// configured value, or the built-in default when blank/unset.
+// It is empty when substitution is disabled.
+func (cfg Config) effectiveUASubstituteValue() string {
+	if !cfg.UASubstituteEnabled {
+		return ""
+	}
+	value := strings.TrimSpace(cfg.UASubstituteValue)
+	if value == "" {
+		value = DefaultUASubstituteValue
+	}
+	return value
 }
 
 func normalizeUAOnMismatch(raw, fallback string) (string, error) {
@@ -375,45 +418,56 @@ func (r compiledUARule) allowsUserAgents(userAgents []string) bool {
 }
 
 // InterceptAfterAuth enforces credential-scoped User-Agent whitelists after CPA has selected
-// the target credential (including after scheduler plugins such as key-router).
+// the target credential (including after scheduler plugins such as key-router), and
+// optionally substitutes the outbound User-Agent for antigravity targets.
+//
+// Order matters: the whitelist decision is made on the *original* inbound
+// User-Agent first. Only requests that pass (or are not targeted) reach the
+// substitution step, and substitution only applies when the selected upstream
+// format is antigravity. A terminated (403) response never carries the
+// substituted header.
 func InterceptAfterAuth(req pluginapi.RequestInterceptRequest, cfg Config) pluginapi.RequestInterceptResponse {
-	if !cfg.UAWhitelistEnabled || len(cfg.compiledUARules) == 0 {
-		return pluginapi.RequestInterceptResponse{}
-	}
-
-	authID := strings.ToLower(strings.TrimSpace(metadataString(req.Metadata, coreexecutor.SelectedAuthMetadataKey)))
-	authIndex := strings.ToLower(strings.TrimSpace(metadataString(req.Metadata, coreexecutor.SelectedAuthIndexMetadataKey)))
 	provider := strings.ToLower(strings.TrimSpace(req.ToFormat))
 
-	var matchedRule *compiledUARule
-	for i := range cfg.compiledUARules {
-		if cfg.compiledUARules[i].matchesTarget(authID, authIndex, provider) {
-			matchedRule = &cfg.compiledUARules[i]
-			break
+	if cfg.UAWhitelistEnabled && len(cfg.compiledUARules) > 0 {
+		authID := strings.ToLower(strings.TrimSpace(metadataString(req.Metadata, coreexecutor.SelectedAuthMetadataKey)))
+		authIndex := strings.ToLower(strings.TrimSpace(metadataString(req.Metadata, coreexecutor.SelectedAuthIndexMetadataKey)))
+
+		var matchedRule *compiledUARule
+		for i := range cfg.compiledUARules {
+			if cfg.compiledUARules[i].matchesTarget(authID, authIndex, provider) {
+				matchedRule = &cfg.compiledUARules[i]
+				break
+			}
+		}
+		if matchedRule != nil {
+			userAgents := extractUserAgentValues(req.Headers)
+			if !matchedRule.allowsUserAgents(userAgents) {
+				scope := "request"
+				if matchedRule.onMismatch == UAOnMismatchFallback {
+					scope = "credential"
+				}
+				return pluginapi.RequestInterceptResponse{
+					Terminate:      true,
+					TerminateScope: scope,
+					StatusCode:     http.StatusForbidden,
+					ResponseHeaders: http.Header{
+						"Content-Type": {"application/json; charset=utf-8"},
+					},
+					ResponseBody: uaForbiddenBody,
+				}
+			}
 		}
 	}
-	if matchedRule == nil {
-		return pluginapi.RequestInterceptResponse{}
-	}
 
-	userAgents := extractUserAgentValues(req.Headers)
-	if matchedRule.allowsUserAgents(userAgents) {
-		return pluginapi.RequestInterceptResponse{}
+	if value := cfg.effectiveUASubstituteValue(); value != "" && provider == "antigravity" {
+		return pluginapi.RequestInterceptResponse{
+			Headers: http.Header{
+				"User-Agent": {value},
+			},
+		}
 	}
-
-	scope := "request"
-	if matchedRule.onMismatch == UAOnMismatchFallback {
-		scope = "credential"
-	}
-	return pluginapi.RequestInterceptResponse{
-		Terminate:      true,
-		TerminateScope: scope,
-		StatusCode:     http.StatusForbidden,
-		ResponseHeaders: http.Header{
-			"Content-Type": {"application/json; charset=utf-8"},
-		},
-		ResponseBody: uaForbiddenBody,
-	}
+	return pluginapi.RequestInterceptResponse{}
 }
 
 func metadataString(meta map[string]any, key string) string {

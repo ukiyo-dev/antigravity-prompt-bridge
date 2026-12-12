@@ -78,6 +78,129 @@ ua_on_mismatch: drop
 	}
 }
 
+func TestDecodeConfigUASubstitution(t *testing.T) {
+	// Defaults: substitution off, built-in value.
+	cfg, err := DecodeConfig(nil)
+	if err != nil {
+		t.Fatalf("DecodeConfig default: %v", err)
+	}
+	if cfg.UASubstituteEnabled {
+		t.Fatalf("default substitution must be off")
+	}
+	if cfg.UASubstituteValue != DefaultUASubstituteValue {
+		t.Fatalf("default ua_substitute_value = %q, want %q", cfg.UASubstituteValue, DefaultUASubstituteValue)
+	}
+	if got := cfg.effectiveUASubstituteValue(); got != "" {
+		t.Fatalf("disabled substitution must produce empty effective value, got %q", got)
+	}
+
+	// Explicit value is used verbatim.
+	cfgOn, err := DecodeConfig([]byte(`
+ua_substitute_enabled: true
+ua_substitute_value: "custom/9.9 (test)"
+`))
+	if err != nil {
+		t.Fatalf("DecodeConfig substitution on: %v", err)
+	}
+	if got, want := cfgOn.effectiveUASubstituteValue(), "custom/9.9 (test)"; got != want {
+		t.Fatalf("effective value = %q, want %q", got, want)
+	}
+
+	// Blank value restores the built-in default.
+	cfgBlank, err := DecodeConfig([]byte(`
+ua_substitute_enabled: true
+ua_substitute_value: "   "
+`))
+	if err != nil {
+		t.Fatalf("DecodeConfig blank substitution value: %v", err)
+	}
+	if got, want := cfgBlank.effectiveUASubstituteValue(), DefaultUASubstituteValue; got != want {
+		t.Fatalf("effective value with default = %q, want %q", got, want)
+	}
+
+	// CR/LF/NUL in the value must be rejected at decode time.
+	for _, bad := range []string{
+		"ua_substitute_enabled: true\nua_substitute_value: \"bad\\nvalue\"\n",
+		"ua_substitute_enabled: true\nua_substitute_value: \"bad\\rvalue\"\n",
+		"ua_substitute_enabled: true\nua_substitute_value: \"bad\\x00value\"\n",
+	} {
+		if _, derr := DecodeConfig([]byte(bad)); derr == nil {
+			t.Fatalf("expected decode error for control characters in ua_substitute_value: %q", bad)
+		}
+	}
+}
+
+func TestInterceptAfterAuthUASubstitution(t *testing.T) {
+	mkReq := func(toFormat, ua string) pluginapi.RequestInterceptRequest {
+		headers := http.Header{}
+		if ua != "" {
+			headers.Set("User-Agent", ua)
+		}
+		return pluginapi.RequestInterceptRequest{
+			ToFormat: toFormat,
+			Headers:  headers,
+		}
+	}
+
+	// 1. Enabled + antigravity + no whitelist -> substitute default UA.
+	cfgSub, err := DecodeConfig([]byte("ua_substitute_enabled: true\n"))
+	if err != nil {
+		t.Fatalf("DecodeConfig: %v", err)
+	}
+	resp := InterceptAfterAuth(mkReq("antigravity", "curl/8.7.1"), cfgSub)
+	if resp.Terminate || len(resp.Headers) != 1 || resp.Headers.Get("User-Agent") != DefaultUASubstituteValue {
+		t.Fatalf("expected default substitution, got %+v", resp)
+	}
+
+	// 3. Non-antigravity targets are never substituted.
+	for _, format := range []string{"codex", "openai", "claude", ""} {
+		resp = InterceptAfterAuth(mkReq(format, "curl/8.7.1"), cfgSub)
+		if resp.Terminate || len(resp.Headers) != 0 {
+			t.Fatalf("format %q must not be substituted, got %+v", format, resp)
+		}
+	}
+
+	// 4. Disabled (default) -> pass-through even for antigravity.
+	cfgOff := DefaultConfig()
+	resp = InterceptAfterAuth(mkReq("antigravity", "curl/8.7.1"), cfgOff)
+	if resp.Terminate || len(resp.Headers) != 0 {
+		t.Fatalf("disabled substitution must pass through, got %+v", resp)
+	}
+
+	// 5. Case-insensitive antigravity match.
+	resp = InterceptAfterAuth(mkReq("Antigravity", "curl/8.7.1"), cfgSub)
+	if resp.Headers.Get("User-Agent") != DefaultUASubstituteValue {
+		t.Fatalf("expected case-insensitive antigravity substitution, got %+v", resp)
+	}
+
+	// 6. Whitelist runs first: a rejected inbound UA terminates with 403 and
+	//    must NOT carry the substituted header.
+	cfgBoth, err := DecodeConfig([]byte(`
+ua_whitelist_enabled: true
+ua_whitelist_patterns: "opencode/*"
+ua_substitute_enabled: true
+`))
+	if err != nil {
+		t.Fatalf("DecodeConfig both: %v", err)
+	}
+	denied := InterceptAfterAuth(mkReq("antigravity", "curl/8.7.1"), cfgBoth)
+	if !denied.Terminate || denied.StatusCode != http.StatusForbidden || len(denied.Headers) != 0 {
+		t.Fatalf("whitelist reject must win over substitution, got %+v", denied)
+	}
+
+	// 7. Whitelist pass -> substitution applies on top.
+	allowed := InterceptAfterAuth(mkReq("antigravity", "opencode/1.4.2"), cfgBoth)
+	if allowed.Terminate || allowed.Headers.Get("User-Agent") != DefaultUASubstituteValue {
+		t.Fatalf("expected substitution after whitelist pass, got %+v", allowed)
+	}
+
+	// 8. Missing inbound UA with substitution only (no whitelist) -> substitute.
+	resp = InterceptAfterAuth(mkReq("antigravity", ""), cfgSub)
+	if resp.Terminate || resp.Headers.Get("User-Agent") != DefaultUASubstituteValue {
+		t.Fatalf("expected substitution for missing inbound UA, got %+v", resp)
+	}
+}
+
 func TestInterceptAfterAuthTargetsPatternsAndFailClosed(t *testing.T) {
 	cfg, err := DecodeConfig([]byte(`
 ua_whitelist_enabled: true
